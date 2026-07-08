@@ -2372,14 +2372,23 @@ unsafe extern "system" fn thread_event_target_callback<T: 'static>(
           // inside of the `event_handler` callback.
           let _ = RedrawWindow(Some(window), None, None, RDW_INTERNALPAINT);
         } else {
-          // This WM_PAINT handler will never be re-entrant because `flush_paint_messages`
-          // doesn't call WM_PAINT for the thread event target (i.e. this window).
-          assert!(flush_paint_messages(
-            None,
-            &subclass_input.event_loop_runner
-          ));
-          subclass_input.event_loop_runner.redraw_events_cleared();
-          process_control_flow(&subclass_input.event_loop_runner);
+          // This WM_PAINT handler is *usually* not re-entrant, because
+          // `flush_paint_messages` doesn't call WM_PAINT for the thread event
+          // target (i.e. this window). However, an injected message hook (IME/IMM
+          // initialization, antivirus shims, overlays) can pump
+          // `PeekMessage`/`DispatchMessage` while a redraw is already in
+          // progress, re-entering this handler mid-redraw. In that case
+          // `flush_paint_messages` returns `false` (the runner is already
+          // `redrawing()`); defer this paint to the next loop iteration instead
+          // of panicking (this was `assert!`, which hard-crashed the app —
+          // winit fixed the same hazard by moving off WM_PAINT-driven control
+          // flow after winit#1611).
+          if flush_paint_messages(None, &subclass_input.event_loop_runner) {
+            subclass_input.event_loop_runner.redraw_events_cleared();
+            process_control_flow(&subclass_input.event_loop_runner);
+          } else {
+            let _ = RedrawWindow(Some(window), None, None, RDW_INTERNALPAINT);
+          }
         }
       }
 
